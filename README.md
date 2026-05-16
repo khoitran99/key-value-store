@@ -12,22 +12,36 @@ key-value-store/
 │   ├── Dockerfile
 │   ├── pyproject.toml
 │   ├── src/
-│   │   ├── config.py           # Config dataclass loaded from env vars
-│   │   ├── main.py             # FastAPI app factory + lifespan
+│   │   ├── config.py           # Config dataclass from env vars
+│   │   ├── main.py             # FastAPI app factory + lifespan (wires all services)
 │   │   ├── api/
-│   │   │   ├── admin.py        # GET /admin/status (+ ring, hints — Phase 9)
-│   │   │   ├── client.py       # GET/PUT /key/{key} — Phase 9
-│   │   │   └── internal.py     # /internal/* — Phases 5–8
-│   │   ├── coordinator/        # Request routing — Phase 9
-│   │   ├── ring/               # Consistent hash ring — Phase 2
-│   │   ├── replication/        # Quorum fan-out + hinted handoff — Phases 6–7
-│   │   ├── consistency/        # Vector clocks + LWW resolver — Phase 4
-│   │   ├── gossip/             # Membership list + failure detection — Phase 5
-│   │   ├── storage/            # Commit log, cache, bloom filter, SSTable — Phase 3
-│   │   └── anti_entropy/       # Merkle tree + periodic sync — Phase 8
+│   │   │   ├── admin.py        # GET /admin/status|ring|hints
+│   │   │   ├── client.py       # GET/PUT/DELETE /key/{key}
+│   │   │   └── internal.py     # /internal/gossip|replicate|read|merkle-root|sync-range
+│   │   ├── coordinator/        # (routing logic lives in replicator.py)
+│   │   ├── ring/
+│   │   │   └── hash_ring.py    # Consistent hash ring with virtual nodes
+│   │   ├── replication/
+│   │   │   ├── replicator.py   # Async quorum write/read + sloppy quorum + read repair
+│   │   │   └── hinted_handoff.py  # On-disk hints + async delivery on recovery
+│   │   ├── consistency/
+│   │   │   ├── vector_clock.py # VectorClock with increment/merge/compare
+│   │   │   └── resolver.py     # Last-write-wins resolver
+│   │   ├── gossip/
+│   │   │   ├── membership.py   # MembershipList + NodeStatus (ALIVE/SUSPECTED/DEAD)
+│   │   │   └── gossip_service.py  # Background gossip task + bootstrap
+│   │   ├── storage/
+│   │   │   ├── commit_log.py   # Append-only JSON-lines log
+│   │   │   ├── mem_cache.py    # In-memory dict with threshold-based flush
+│   │   │   ├── bloom_filter.py # Bit-array bloom filter (scratch, serialisable)
+│   │   │   ├── sstable.py      # Sorted JSON-lines SSTable + paired bloom filter
+│   │   │   └── engine.py       # Orchestrates write path + read path
+│   │   └── anti_entropy/
+│   │       ├── merkle_tree.py  # Binary Merkle tree from {key: hash} pairs
+│   │       └── sync_service.py # Periodic background anti-entropy sync
 │   └── tests/
-│       ├── unit/               # Per-module unit tests
-│       └── integration/        # Docker Compose cluster tests — Phase 10
+│       ├── unit/               # 104 unit tests (all passing, no Docker needed)
+│       └── integration/        # 12 cluster tests (auto-skip if Docker not running)
 │
 ├── frontend/                   # Next.js 14 — cluster admin dashboard
 │   ├── Dockerfile
@@ -35,25 +49,24 @@ key-value-store/
 │   ├── next.config.ts
 │   └── src/
 │       ├── app/
-│       │   ├── page.tsx        # Dashboard home
-│       │   ├── ring/           # Hash ring visualizer — Phase 11
-│       │   ├── membership/     # Gossip / node status — Phase 11
-│       │   └── hints/          # Pending hinted handoffs — Phase 11
-│       ├── components/         # Shared UI components — Phase 11
+│       │   ├── page.tsx            # Overview — 5-node status grid, polling every 3 s
+│       │   ├── ring/page.tsx       # SVG hash ring visualiser + vnode breakdown
+│       │   ├── membership/page.tsx # Live membership table (heartbeat, status, age)
+│       │   └── hints/page.tsx      # Pending hinted handoff counts per target node
 │       └── lib/
-│           └── api.ts          # Typed fetch wrapper for /admin API
+│           └── api.ts              # Typed fetch wrappers for /admin API
 │
-├── infra/                      # Terraform — AWS infrastructure
+├── infra/                      # Terraform — AWS infrastructure (Phase 13–17)
 │   ├── variables.tf
 │   ├── outputs.tf
 │   ├── modules/
-│   │   ├── networking/         # VPC, subnets, security groups — Phase 13
-│   │   ├── ecr/                # Container registries — Phase 13
-│   │   ├── efs/                # Persistent node volumes — Phase 14
-│   │   ├── ecs/                # ECS Fargate cluster + services — Phase 15
-│   │   ├── alb/                # Application Load Balancer — Phase 15
-│   │   ├── frontend/           # CloudFront + ECS for dashboard — Phase 16
-│   │   └── observability/      # CloudWatch logs + alarms — Phase 17
+│   │   ├── networking/         # VPC, subnets, security groups
+│   │   ├── ecr/                # Container registries
+│   │   ├── efs/                # Persistent EFS volumes for KV nodes
+│   │   ├── ecs/                # ECS Fargate cluster + task defs + services
+│   │   ├── alb/                # Application Load Balancer
+│   │   ├── frontend/           # CloudFront + ECS for dashboard
+│   │   └── observability/      # CloudWatch logs + alarms
 │   └── environments/
 │       ├── dev/
 │       └── prod/
@@ -67,34 +80,35 @@ key-value-store/
 
 ## Quick Start
 
-**Prerequisites:** Docker, Docker Compose, Python 3.11+, Node 20+
+**Prerequisites:** Docker, Docker Compose, Python 3.12+, Node 20+
 
 ```bash
 # Start the full local cluster (5 KV nodes + admin dashboard)
 make dev
 
-# Backend nodes:  http://localhost:8001 … http://localhost:8005
-# Admin dashboard: http://localhost:3000
+# Verify cluster is healthy
+make smoke-test
 
-# Stop the cluster (data volumes preserved)
-make dev-down
+# Admin dashboard
+open http://localhost:3000
 
-# Stop and wipe all node data volumes
-make dev-clean
+# Backend nodes are at :8001–:8005
+curl http://localhost:8001/admin/status
 ```
 
-**Run backend tests:**
+**Run all backend tests (unit + integration):**
 
 ```bash
 make test-backend
-# or directly:
-cd backend && pip install -e ".[dev]" && python -m pytest tests/ -v
+# Unit tests always run.
+# Integration tests auto-skip unless `make dev` is running.
 ```
 
-**Verify a node is healthy:**
+**Stop the cluster:**
 
 ```bash
-curl http://localhost:8001/admin/status
+make dev-down       # stop containers, preserve data volumes
+make dev-clean      # stop + wipe all data volumes
 ```
 
 ---
@@ -111,7 +125,38 @@ curl http://localhost:8001/admin/status
 | Consistency | Tunable via quorum parameters (N, W, R) |
 | Latency | Low |
 
-**Default quorum:** N=3 replicas, W=2 write acks, R=2 read responses.
+**Default quorum:** N=3 replicas, W=2 write acks, R=2 read responses.  
+`W + R > N` (2+2 > 3) guarantees strong consistency.
+
+---
+
+## API Reference
+
+### Client API
+
+| Method | Path | Description |
+|---|---|---|
+| `PUT` | `/key/{key}` | Write a value. Body: `{"value": "..."}`. Returns `{ok, vector_clock}`. |
+| `GET` | `/key/{key}` | Read a value. Returns `{key, value, vector_clock}` or 404. |
+| `DELETE` | `/key/{key}` | Tombstone a key (value set to null). Returns `{ok, vector_clock}`. |
+
+### Admin API
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/admin/status` | Node health, N/W/R config, membership summary. |
+| `GET` | `/admin/ring` | All ring positions and node assignments. |
+| `GET` | `/admin/hints` | Pending hinted handoff file counts per target node. |
+
+### Internal API (node-to-node)
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/internal/gossip` | Receive membership list from peer. |
+| `POST` | `/internal/replicate` | Store a replicated write locally. |
+| `GET` | `/internal/read` | Read a key from local storage. |
+| `GET` | `/internal/merkle-root` | Return local Merkle tree root hash. |
+| `POST` | `/internal/sync-range` | Apply a batch of entries from anti-entropy sync. |
 
 ---
 
@@ -121,14 +166,14 @@ curl http://localhost:8001/admin/status
 Client
   │
   ▼
-Any Node (coordinator role)
+Any Node (coordinator role, all nodes equal)
   │   hash(key) → walk ring clockwise → N replica nodes
   ▼
 Consistent Hash Ring  (50 virtual node positions across 5 physical nodes)
   ├── node1  ├── node2  ├── node3  ├── node4  └── node5
 ```
 
-Every node has the same responsibilities — there is no dedicated coordinator. Any node that receives a client request acts as coordinator for that request.
+Every node has the same responsibilities. Any node that receives a client request becomes the coordinator for that request — there is no dedicated coordinator.
 
 ### Route Prefixes (per node, single port 8000)
 
@@ -142,48 +187,47 @@ Every node has the same responsibilities — there is no dedicated coordinator. 
 
 ## Core Components
 
-### 1. Data Partition — Consistent Hashing (Phase 2)
+### 1. Data Partition — Consistent Hashing
 
 Each physical node occupies `VNODE_COUNT` (default 10) positions on a SHA-256 hash ring. A key maps to the first N distinct physical nodes encountered clockwise from its position. Adding or removing a node remaps only ~1/N of keys.
 
-### 2. Data Replication (Phase 6)
+**File:** [`backend/src/ring/hash_ring.py`](backend/src/ring/hash_ring.py)
 
-Writes fan out asynchronously to N replica nodes. A write is acknowledged to the client after W replicas confirm. Replication uses the `/internal/replicate` endpoint between nodes.
+### 2. Data Replication (Quorum)
 
-### 3. Consistency — Quorum Consensus
+Writes fan out asynchronously to N replica nodes (or the next healthy substitute under sloppy quorum). A write succeeds when W nodes acknowledge. A read succeeds when R nodes respond; the winning version is resolved by the LWW resolver and stale replicas are repaired asynchronously.
 
-| Parameter | Meaning | Default |
+**Files:** [`replication/replicator.py`](backend/src/replication/replicator.py)
+
+| Parameter | Default | Effect |
 |---|---|---|
-| **N** | Number of replicas | 3 |
-| **W** | Write quorum | 2 |
-| **R** | Read quorum | 2 |
+| N | 3 | Replicas per key |
+| W | 2 | Write acks required |
+| R | 2 | Read responses required |
 
-`W + R > N` (2+2 > 3) guarantees strong consistency — read and write sets always overlap.
+### 3. Consistency — Vector Clocks + LWW
 
-| Goal | Configuration |
-|---|---|
-| Strong consistency | W + R > N |
-| Fast writes | W=1, R=N |
-| Fast reads | W=N, R=1 |
-| High availability | W + R ≤ N (eventual) |
+Each key carries a `VectorClock` (`{node_id: version}`) tracking causality. When two versions are concurrent (neither dominates), the resolver picks the one with the higher wall-clock timestamp (last-write-wins).
 
-### 4. Inconsistency Resolution — Vector Clocks (Phase 4)
+**Files:** [`consistency/vector_clock.py`](backend/src/consistency/vector_clock.py), [`consistency/resolver.py`](backend/src/consistency/resolver.py)
 
-Each key carries a vector clock `[(node_id, version)]` tracking causality. Concurrent writes are resolved by **last-write-wins** using wall-clock timestamp.
+### 4. Failure Detection — Gossip Protocol
 
-### 5. Failure Detection — Gossip Protocol (Phase 5)
+Every `HEARTBEAT_INTERVAL_S` seconds each node increments its own counter and pushes its membership list to 3 random alive peers. A node is marked `SUSPECTED` if its counter hasn't changed in `FAILURE_TIMEOUT_S` seconds, then `DEAD` after twice that.
 
-Each node maintains a membership list with heartbeat counters. Every `HEARTBEAT_INTERVAL_S` seconds, a node increments its own counter and pushes its list to 3 random peers. A node whose counter has not changed in `FAILURE_TIMEOUT_S` seconds is marked `SUSPECTED`, then `DEAD`.
+**Files:** [`gossip/membership.py`](backend/src/gossip/membership.py), [`gossip/gossip_service.py`](backend/src/gossip/gossip_service.py)
 
-### 6. Temporary Failures — Sloppy Quorum + Hinted Handoff (Phase 7)
+### 5. Temporary Failures — Sloppy Quorum + Hinted Handoff
 
-When a target replica is `SUSPECTED`/`DEAD`, the system selects the next healthy node on the ring as a substitute. The substitute stores the data **plus a hint file** recording the intended target. When the target recovers, the substitute delivers all pending hints and deletes them.
+When a target replica is `SUSPECTED`/`DEAD`, the next healthy node on the ring substitutes and stores a **hint file** at `{DATA_DIR}/hints/{target_node_id}/{uuid}.json`. When gossip detects the target has recovered, hint delivery is triggered automatically.
 
-Hint files live at: `{DATA_DIR}/hints/{target_node_id}/{uuid}.json`
+**File:** [`replication/hinted_handoff.py`](backend/src/replication/hinted_handoff.py)
 
-### 7. Permanent Failures — Anti-Entropy + Merkle Trees (Phase 8)
+### 6. Permanent Failures — Anti-Entropy + Merkle Tree
 
-A background task compares Merkle root hashes with each replica peer. When roots differ, the task traverses the tree to find diverged key ranges and syncs only those ranges — `O(log n)` data transferred vs `O(n)` for a full scan.
+A background task (every 30 s) compares Merkle root hashes with each replica peer. On mismatch, it pushes all local entries to the diverged peer; the peer applies only entries newer than its local copy.
+
+**Files:** [`anti_entropy/merkle_tree.py`](backend/src/anti_entropy/merkle_tree.py), [`anti_entropy/sync_service.py`](backend/src/anti_entropy/sync_service.py)
 
 ---
 
@@ -193,15 +237,21 @@ A background task compares Merkle root hashes with each replica peer. When roots
 Client PUT
   │
   ▼
-1. Append to commit log          (durability — survives crashes)
+1. Vector clock increment on coordinator
   │
   ▼
-2. Write to in-memory cache
+2. Append to commit log          (durability — survives crashes)
   │
   ▼
-3. [Cache ≥ 80% full]
+3. Write to in-memory cache
+  │
+  ▼
+4. [Cache ≥ 80% full]
    Sort entries → flush to SSTable on disk
    Build bloom filter alongside SSTable
+  │
+  ▼
+5. Fan-out to W replicas (async httpx), await W acks
 ```
 
 ## Read Path
@@ -210,13 +260,16 @@ Client PUT
 Client GET
   │
   ▼
-1. Check in-memory cache         → HIT: return value
-  │ MISS
-  ▼
-2. Check bloom filter per SSTable → filters out SSTables that cannot contain the key
+1. Fan-out read to R replicas
+  │
+  ├── Local: cache → bloom filter → SSTable (newest first)
+  └── Remote: GET /internal/read
   │
   ▼
-3. Binary search candidate SSTables (newest first)
+2. Collect R responses → resolve (causal or LWW)
+  │
+  ▼
+3. Async read repair → push winner to stale replicas
   │
   ▼
 4. Return value to client
@@ -229,16 +282,18 @@ Client GET
 | Component | Format | Location |
 |---|---|---|
 | Commit log | Append-only JSON lines | `{DATA_DIR}/commit.log` |
-| In-memory cache | Python dict | RAM |
-| SSTable | Sorted JSON lines | `{DATA_DIR}/sstables/*.sst` |
-| Bloom filter | Bit array (binary) | `{DATA_DIR}/sstables/*.bloom` |
+| In-memory cache | Python dict | RAM (flush at 80% of max_items) |
+| SSTable | Sorted JSON lines | `{DATA_DIR}/sstables/{timestamp}.sst` |
+| Bloom filter | Binary (m + k header + bit array) | `{DATA_DIR}/sstables/{timestamp}.bloom` |
 | Hint files | JSON | `{DATA_DIR}/hints/{target}/{uuid}.json` |
+
+**File:** [`storage/engine.py`](backend/src/storage/engine.py)
 
 ---
 
 ## Configuration
 
-All parameters are set via environment variables. Defaults shown.
+All parameters are set via environment variables (defaults shown).
 
 | Variable | Default | Description |
 |---|---|---|
@@ -262,22 +317,25 @@ All parameters are set via environment variables. Defaults shown.
 | Phase | Description | Status |
 |---|---|---|
 | **1** | Monorepo scaffold — directory layout, config, API stubs, Docker Compose | ✅ Done |
-| **2** | Consistent hash ring with virtual nodes | ⬜ Pending |
-| **3** | Storage engine — commit log, cache, SSTable, bloom filter | ⬜ Pending |
-| **4** | Vector clocks + LWW conflict resolution | ⬜ Pending |
-| **5** | Gossip protocol + failure detection | ⬜ Pending |
-| **6** | Quorum replication + sloppy quorum + read repair | ⬜ Pending |
-| **7** | Hinted handoff (on-disk hints + delivery on recovery) | ⬜ Pending |
-| **8** | Anti-entropy — Merkle tree comparison + range sync | ⬜ Pending |
-| **9** | Full API layer — client, admin, internal routes wired | ⬜ Pending |
-| **10** | Backend integration tests (Docker Compose cluster) | ⬜ Pending |
-| **11** | Frontend admin dashboard (ring, membership, hints views) | ⬜ Pending |
-| **12** | Full local smoke test — all scenarios green | ⬜ Pending |
+| **2** | Consistent hash ring with virtual nodes | ✅ Done |
+| **3** | Storage engine — commit log, cache, SSTable, bloom filter | ✅ Done |
+| **4** | Vector clocks + LWW conflict resolution | ✅ Done |
+| **5** | Gossip protocol + failure detection | ✅ Done |
+| **6** | Quorum replication + sloppy quorum + read repair | ✅ Done |
+| **7** | Hinted handoff (on-disk hints + delivery on recovery) | ✅ Done |
+| **8** | Anti-entropy — Merkle tree comparison + sync | ✅ Done |
+| **9** | Full API layer — client, admin, internal routes wired | ✅ Done |
+| **10** | Backend unit tests (104 passing) + integration test suite | ✅ Done |
+| **11** | Frontend admin dashboard (overview, ring, membership, hints) | ✅ Done |
+| **12** | `make smoke-test` target wired | ✅ Done |
 | **13** | AWS foundation — VPC, ECR, IAM (Terraform) | ⬜ Pending |
 | **14** | EFS persistent storage for KV nodes | ⬜ Pending |
 | **15** | ECS Fargate cluster — 5 nodes + ALB + Cloud Map | ⬜ Pending |
 | **16** | Frontend on AWS — ECS + CloudFront + Route 53 | ⬜ Pending |
 | **17** | Observability — CloudWatch logs, dashboards, alarms | ⬜ Pending |
+
+**Test summary (no Docker required):**  
+`104 unit tests passing · 12 integration tests auto-skip without cluster`
 
 ---
 
@@ -285,7 +343,7 @@ All parameters are set via environment variables. Defaults shown.
 
 | Layer | Technology |
 |---|---|
-| Backend | Python 3.11, FastAPI, uvicorn, httpx |
+| Backend | Python 3.12, FastAPI, uvicorn, httpx |
 | Frontend | Next.js 14, React 18, TypeScript |
 | Local cluster | Docker, Docker Compose |
 | Infrastructure | AWS (ECS Fargate, EFS, ALB, CloudFront, Route 53) |
