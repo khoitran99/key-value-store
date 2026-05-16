@@ -1,0 +1,137 @@
+services:
+  node1:
+    build: ./backend
+    environment:
+      NODE_ID: node1
+      NODE_HOST: node1
+      NODE_PORT: "8000"
+      SEED_NODES: "node2:8000,node3:8000,node4:8000,node5:8000"
+      N: "3"
+      W: "2"
+      R: "2"
+      VNODE_COUNT: "10"
+      CACHE_FLUSH_THRESHOLD: "0.80"
+      HEARTBEAT_INTERVAL_S: "1.0"
+      FAILURE_TIMEOUT_S: "10.0"
+      DATA_DIR: /data
+    volumes:
+      - node1_data:/data
+    ports:
+      - "8001:8000"
+    networks:
+      - kvstore
+
+  node2:
+    build: ./backend
+    environment:
+      NODE_ID: node2
+      NODE_HOST: node2
+      NODE_PORT: "8000"
+      SEED_NODES: "node1:8000,node3:8000,node4:8000,node5:8000"
+      N: "3"
+      W: "2"
+      R: "2"
+      VNODE_COUNT: "10"
+      CACHE_FLUSH_THRESHOLD: "0.80"
+      HEARTBEAT_INTERVAL_S: "1.0"
+      FAILURE_TIMEOUT_S: "10.0"
+      DATA_DIR: /data
+    volumes:
+      - node2_data:/data
+    ports:
+      - "8002:8000"
+    networks:
+      - kvstore
+
+  node3:
+    build: ./backend
+    environment:
+      NODE_ID: node3
+      NODE_HOST: node3
+      NODE_PORT: "8000"
+      SEED_NODES: "node1:8000,node2:8000,node4:8000,node5:8000"
+      N: "3"
+      W: "2"
+      R: "2"
+      VNODE_COUNT: "10"
+      CACHE_FLUSH_THRESHOLD: "0.80"
+      HEARTBEAT_INTERVAL_S: "1.0"
+      FAILURE_TIMEOUT_S: "10.0"
+      DATA_DIR: /data
+    volumes:
+      - node3_data:/data
+    ports:
+      - "8003:8000"
+    networks:
+      - kvstore
+
+  node4:
+    build: ./backend
+    environment:
+      NODE_ID: node4
+      NODE_HOST: node4
+      NODE_PORT: "8000"
+      SEED_NODES: "node1:8000,node2:8000,node3:8000,node5:8000"
+      N: "3"
+      W: "2"
+      R: "2"
+      VNODE_COUNT: "10"
+      CACHE_FLUSH_THRESHOLD: "0.80"
+      HEARTBEAT_INTERVAL_S: "1.0"
+      FAILURE_TIMEOUT_S: "10.0"
+      DATA_DIR: /data
+    volumes:
+      - node4_data:/data
+    ports:
+      - "8004:8000"
+    networks:
+      - kvstore
+
+  node5:
+    build: ./backend
+    environment:
+      NODE_ID: node5
+      NODE_HOST: node5
+      NODE_PORT: "8000"
+      SEED_NODES: "node1:8000,node2:8000,node3:8000,node4:8000"
+      N: "3"
+      W: "2"
+      R: "2"
+      VNODE_COUNT: "10"
+      CACHE_FLUSH_THRESHOLD: "0.80"
+      HEARTBEAT_INTERVAL_S: "1.0"
+      FAILURE_TIMEOUT_S: "10.0"
+      DATA_DIR: /data
+    volumes:
+      - node5_data:/data
+    ports:
+      - "8005:8000"
+    networks:
+      - kvstore
+
+  frontend:
+    build: ./frontend
+    environment:
+      NEXT_PUBLIC_NODE_URL: "http://localhost:8001"
+      NODE_URL: "http://node1:8000"
+    ports:
+      - "3000:3000"
+    depends_on:
+      - node1
+      - node2
+      - node3
+      - node4
+      - node5
+    networks:
+      - kvstore
+
+networks:
+  kvstore:
+    driver: bridge
+
+volumes:
+  node1_data:
+  node2_data:
+  node3_data:
+  node4_data:
+  node5_data:
