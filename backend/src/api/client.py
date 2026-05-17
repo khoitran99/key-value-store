@@ -41,7 +41,7 @@ async def put_key(key: str, body: PutRequest, request: Request) -> PutResponse:
 async def get_key(key: str, request: Request) -> GetResponse:
     replicator = request.app.state.replicator
     result = await replicator.read(key)
-    if result is None:
+    if result is None or result.value is None:
         raise HTTPException(status_code=404, detail="key not found or read quorum not satisfied")
     return GetResponse(key=key, value=result.value, vector_clock=result.vector_clock.to_dict())
 

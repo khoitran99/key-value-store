@@ -25,11 +25,22 @@ class StorageEngine:
         self._sstable_dir.mkdir(parents=True, exist_ok=True)
 
     def put(self, key: str, value: str | None, vector_clock: dict[str, int]) -> None:
+        existing = self.get(key)
+        if existing and self._vc_after(existing.vector_clock, vector_clock):
+            return  # reject: existing is strictly newer
         ts = time.time()
         self._log.append(LogEntry(key=key, value=value, timestamp=ts, vector_clock=vector_clock))
         self._cache.put(key, CacheEntry(value=value, timestamp=ts, vector_clock=vector_clock))
         if self._cache.is_above_threshold():
             self._flush()
+
+    @staticmethod
+    def _vc_after(a: dict[str, int], b: dict[str, int]) -> bool:
+        """Returns True if a strictly dominates b (a is newer than b)."""
+        all_nodes = set(a) | set(b)
+        a_ahead = any(a.get(n, 0) > b.get(n, 0) for n in all_nodes)
+        b_ahead = any(b.get(n, 0) > a.get(n, 0) for n in all_nodes)
+        return a_ahead and not b_ahead
 
     def get(self, key: str) -> StoredValue | None:
         cached = self._cache.get(key)

@@ -50,8 +50,7 @@ class AntiEntropyService:
 
     async def _sync_with_peers(self) -> None:
         local_tree = self._engine.build_merkle_tree()
-        replica_peers = set(self._ring.get_replicas(self._self_id, self._n)) - {self._self_id}
-        alive_peers = {m.node_id: m for m in self._membership.get_alive() if m.node_id in replica_peers}
+        alive_peers = {m.node_id: m for m in self._membership.get_alive() if m.node_id != self._self_id}
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             for node_id, peer in alive_peers.items():

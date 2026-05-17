@@ -32,8 +32,7 @@ async def lifespan(app: FastAPI):
     for seed in cfg.seed_nodes:
         parts = seed.rsplit(":", 1)
         seed_host, seed_port = parts[0], int(parts[1])
-        # derive a node_id from "host:port" — overridden once gossip merges real IDs
-        seed_node_id = seed
+        seed_node_id = seed_host
         membership.add_seed(seed_node_id, seed_host, seed_port)
         ring.add_node(seed_node_id)
 
