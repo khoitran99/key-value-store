@@ -162,3 +162,61 @@ if existing and self._vc_after(existing.vector_clock, vector_clock):
     return  # reject: existing is strictly newer
 ```
 Concurrent writes (where neither dominates) are still accepted and resolved at read time via LWW — this is intentional and correct.
+
+---
+
+## Issue 8 — Anti-entropy pushes keys to nodes that are not ring replicas
+
+**Symptom**
+Over time, every node accumulates a copy of every key in the cluster, regardless of what the hash ring says each node is responsible for.
+
+**Background: what is ring ownership?**
+The hash ring decides which N nodes are responsible for storing each key. If there are 5 nodes and N=3, only 3 specific nodes should hold any given key. The other 2 nodes have no business storing it.
+
+**What happened**
+The `_push_data` method in `backend/src/anti_entropy/sync_service.py` pushed every key it held to the peer node with no ring ownership check:
+```python
+for key, sv in self._engine.get_all_entries().items():
+    await client.post(...)   # sent everything, no filter
+```
+If node2 had keys A, B, C and node5 was only a replica for key A, node2 would still push B and C to node5. After enough anti-entropy cycles, every node held every key — defeating the entire purpose of distributing data across the ring.
+
+**Root cause**
+`_push_data` did not check whether the target peer was actually one of the N ring replicas for each key before pushing it.
+
+**Fix**
+Added a ring ownership check before each push:
+```python
+if peer_node_id not in self._ring.get_replicas(key, self._n):
+    continue  # peer is not a replica for this key — don't push
+```
+Only keys where the peer is a designated replica are pushed.
+
+---
+
+## Issue 9 — Restarted node stays DEAD forever; gossip merge rejects its heartbeats
+
+**Symptom**
+After stopping and restarting a node, it remained `"status": "dead"` in all other nodes' membership views indefinitely, even after waiting well past the gossip interval.
+
+**Background: what is a heartbeat?**
+Every second, each node increments a counter called a heartbeat and broadcasts it to peers via gossip. Other nodes use this counter to track whether a node is still alive — if the counter stops increasing, the node is suspected dead.
+
+**What happened**
+When a node restarts, its heartbeat counter resets to 0 (fresh process, no memory of the past). But the rest of the cluster still remembers the node's last heartbeat from before it failed — say, 50. The gossip merge check was:
+```python
+if existing is None or entry.heartbeat > existing.heartbeat:
+```
+The restarted node sends heartbeat `0`. The cluster remembers heartbeat `50`. Since `0 < 50`, the condition is False — the gossip from the restarted node is silently ignored. The node stays DEAD forever and hints are never delivered.
+
+**Root cause**
+The heartbeat comparison did not account for the case where a node has restarted and legitimately has a lower heartbeat than what was previously recorded.
+
+**Fix**
+For nodes that are already marked DEAD, reset the comparison baseline to 0. Any incoming heartbeat (even 1 from a fresh restart) is then accepted and the node is marked ALIVE:
+```python
+baseline = 0 if (existing and existing.status == NodeStatus.DEAD) else (existing.heartbeat if existing else -1)
+if existing is None or entry.heartbeat > baseline:
+    entry.status = NodeStatus.ALIVE
+    self._members[entry.node_id] = entry
+```

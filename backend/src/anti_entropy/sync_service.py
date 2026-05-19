@@ -61,12 +61,14 @@ class AntiEntropyService:
                     peer_root = resp.json()["root_hash"]
                     if peer_root == local_tree.root_hash:
                         continue
-                    await self._push_data(client, peer.host, peer.port)
+                    await self._push_data(client, node_id, peer.host, peer.port)
                 except Exception as exc:
                     logger.debug("anti-entropy with %s failed: %s", node_id, exc)
 
-    async def _push_data(self, client: httpx.AsyncClient, host: str, port: int) -> None:
+    async def _push_data(self, client: httpx.AsyncClient, peer_node_id: str, host: str, port: int) -> None:
         for key, sv in self._engine.get_all_entries().items():
+            if peer_node_id not in self._ring.get_replicas(key, self._n):
+                continue  # peer is not a replica for this key — don't push
             try:
                 await client.post(
                     f"http://{host}:{port}/internal/replicate",

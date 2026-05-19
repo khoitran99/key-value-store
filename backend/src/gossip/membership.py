@@ -44,6 +44,10 @@ class MembershipList:
         self._failure_timeout_s = failure_timeout_s
         self._members: dict[str, MemberEntry] = {}
 
+    @property
+    def self_id(self) -> str:
+        return self._self_id
+
     def add_self(self, host: str, port: int) -> None:
         self._members[self._self_id] = MemberEntry(node_id=self._self_id, host=host, port=port)
 
@@ -56,17 +60,25 @@ class MembershipList:
         entry.heartbeat += 1
         entry.updated_at = time.time()
 
-    def merge(self, incoming: list[dict]) -> None:
+    def merge(self, incoming: list[dict], sender_id: str | None = None) -> None:
         now = time.time()
         for raw in incoming:
             entry = MemberEntry.from_dict(raw)
             if entry.node_id == self._self_id:
                 continue
             existing = self._members.get(entry.node_id)
-            if existing is None or entry.heartbeat > existing.heartbeat:
+            # DEAD nodes reset heartbeat on restart — accept any heartbeat > 0
+            baseline = 0 if (existing and existing.status == NodeStatus.DEAD) else (existing.heartbeat if existing else -1)
+            if existing is None or entry.heartbeat > baseline:
                 entry.updated_at = now
-                if existing and existing.status == NodeStatus.SUSPECTED and entry.heartbeat > existing.heartbeat:
-                    entry.status = NodeStatus.ALIVE
+                if existing and existing.status in (NodeStatus.SUSPECTED, NodeStatus.DEAD):
+                    # Only revive if this is DIRECT gossip from the node itself.
+                    # Indirect gossip (another node relaying stale heartbeats) must not
+                    # flip a SUSPECTED/DEAD node back to ALIVE.
+                    if sender_id == entry.node_id:
+                        entry.status = NodeStatus.ALIVE
+                    else:
+                        entry.status = existing.status
                 self._members[entry.node_id] = entry
 
     def check_failures(self) -> None:

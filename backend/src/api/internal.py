@@ -10,6 +10,7 @@ router = APIRouter()
 
 class GossipPayload(BaseModel):
     members: list[dict]
+    sender_id: str | None = None
 
 
 @router.post("/gossip")
@@ -18,7 +19,7 @@ async def receive_gossip(payload: GossipPayload, request: Request) -> dict:
     handoff = request.app.state.handoff
 
     previously_dead = {e.node_id for e in membership.get_suspected_or_dead()}
-    membership.merge(payload.members)
+    membership.merge(payload.members, sender_id=payload.sender_id)
 
     # Trigger hint delivery for any node that just came back alive
     now_alive = {e.node_id for e in membership.get_alive()}

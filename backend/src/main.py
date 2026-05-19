@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from anti_entropy.sync_service import AntiEntropyService
 from config import Config
@@ -78,6 +79,12 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     _app = FastAPI(title="KV Store Node", lifespan=lifespan)
+    _app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     _app.include_router(client.router, prefix="/key", tags=["client"])
     _app.include_router(admin.router, prefix="/admin", tags=["admin"])
     _app.include_router(internal.router, prefix="/internal", tags=["internal"])

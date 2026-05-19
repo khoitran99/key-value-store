@@ -26,12 +26,12 @@ This guide walks through every testable behaviour of the system using `curl` com
 
 ## 1. Prerequisites
 
-| Tool | Purpose | Install |
-|---|---|---|
-| Docker + Docker Compose | Run the cluster | [docker.com](https://docs.docker.com/get-docker/) |
-| `curl` | Send HTTP requests | pre-installed on macOS/Linux |
-| `jq` | Pretty-print JSON responses | `brew install jq` / `apt install jq` |
-| Web browser | Dashboard (Phase 11) | any |
+| Tool                    | Purpose                     | Install                                           |
+| ----------------------- | --------------------------- | ------------------------------------------------- |
+| Docker + Docker Compose | Run the cluster             | [docker.com](https://docs.docker.com/get-docker/) |
+| `curl`                  | Send HTTP requests          | pre-installed on macOS/Linux                      |
+| `jq`                    | Pretty-print JSON responses | `brew install jq` / `apt install jq`              |
+| Web browser             | Dashboard (Phase 11)        | any                                               |
 
 Verify tools are available:
 
@@ -44,13 +44,13 @@ jq --version
 
 **Node addresses used throughout this guide:**
 
-| Node | URL |
-|---|---|
-| node1 | http://localhost:8001 |
-| node2 | http://localhost:8002 |
-| node3 | http://localhost:8003 |
-| node4 | http://localhost:8004 |
-| node5 | http://localhost:8005 |
+| Node     | URL                   |
+| -------- | --------------------- |
+| node1    | http://localhost:8001 |
+| node2    | http://localhost:8002 |
+| node3    | http://localhost:8003 |
+| node4    | http://localhost:8004 |
+| node5    | http://localhost:8005 |
 | Frontend | http://localhost:3000 |
 
 ---
@@ -273,11 +273,11 @@ curl -s http://localhost:8001/admin/ring | jq '{nodes, vnode_count}'
 ```json
 {
   "nodes": ["node1", "node2", "node3", "node4", "node5"],
-  "vnode_count": 60
+  "vnode_count": 50
 }
 ```
 
-> `vnode_count` = 5 nodes × 10 vnodes each + seeds counted as `host:port` strings during Phase 1 bootstrap. The actual count reflects all positions on the ring.
+> `vnode_count` = 5 nodes × 10 vnodes each = 50 total positions on the ring.
 
 ```bash
 # Count positions per node
@@ -457,35 +457,41 @@ curl -s -o /dev/null -w "%{http_code}" http://localhost:8003/admin/status
 
 ---
 
-### 8.3 Wait for gossip to mark node3 as SUSPECTED
+### 8.3 Wait for gossip to mark node3 as SUSPECTED or DEAD
 
-Gossip marks a node SUSPECTED after `FAILURE_TIMEOUT_S` (default 10 s).
+Gossip marks a node SUSPECTED after `FAILURE_TIMEOUT_S` (default 10 s), and DEAD after `FAILURE_TIMEOUT_S * 2` (default 20 s). Run this check immediately after stopping node3 — if steps 8.1 and 8.2 took more than 10 s, node3 may already be DEAD by the time you check.
 
 ```bash
-sleep 12
+sleep 15
 
 curl -s http://localhost:8001/admin/status | jq '.membership.members[] | select(.node_id == "node3") | {node_id, status}'
 ```
 
-**Expected:**
+**Expected:** `"suspected"` if checked within 20 s of stopping node3, or `"dead"` if more than 20 s have passed. Both are correct — SUSPECTED is a brief 10-second transition window before DEAD.
 
 ```json
 { "node_id": "node3", "status": "suspected" }
+{ "node_id": "node3", "status": "dead" }
 ```
 
 ---
 
-### 8.4 Write a key while node3 is down (sloppy quorum in action)
+### 8.4 Write several keys while node3 is down (sloppy quorum in action)
+
+Write multiple keys to increase the chance of hitting a key whose ring replicas include node3. With N=3 out of 5 nodes, each key has a ~60% chance of having node3 as a replica.
 
 ```bash
-curl -s -X PUT http://localhost:8001/key/during-failure \
-  -H "Content-Type: application/json" \
-  -d '{"value": "written-during-failure"}' | jq
+for key in during-failure alpha bravo charlie delta echo foxtrot golf; do
+  curl -s -X PUT http://localhost:8001/key/$key \
+    -H "Content-Type: application/json" \
+    -d '{"value": "written-during-failure"}' > /dev/null
+done
+echo "writes done"
 ```
 
-**Expected:** `"ok": true` — the write succeeds because sloppy quorum finds W=2 healthy nodes elsewhere on the ring.
+**Expected:** All writes return `"ok": true` — sloppy quorum finds W=2 healthy nodes for every key even with node3 down.
 
-If node3 was one of the intended replicas for this key, a hint is written to the substitute node.
+A hint is only written when node3 is one of the **intended ring replicas** for a given key but couldn't be reached. Not every key maps to node3, so writing multiple keys ensures at least one triggers a hint.
 
 ---
 
@@ -576,13 +582,20 @@ done
 
 ---
 
-### 9.4 Read the key that was written during the failure from node3 directly
+### 9.4 Read a hinted key from node3 directly
+
+Not every key maps to node3 as a ring replica. First find which of the written keys node3 is responsible for, then read one:
 
 ```bash
-curl -s http://localhost:8003/internal/read?key=during-failure | jq
+for key in during-failure alpha bravo charlie delta echo foxtrot golf; do
+  result=$(curl -s "http://localhost:8003/internal/read?key=$key" | jq -r '.value // empty')
+  if [ -n "$result" ]; then
+    echo "node3 has '$key' = '$result'"
+  fi
+done
 ```
 
-**Expected:** The value `"written-during-failure"` is present — node3 received it via hinted handoff.
+**Expected:** Three or more keys show up with value `"written-during-failure"` — these are the keys whose ring replicas include node3.
 
 **Verifies:** End-to-end hinted handoff cycle: substitute stored hint → node recovered → hint delivered → data consistent.
 
@@ -619,8 +632,8 @@ curl -s -X POST http://localhost:8002/internal/replicate \
 Check that the key exists on node2 but not (initially) on its replica peers:
 
 ```bash
-curl -s http://localhost:8002/internal/read?key=orphan-key | jq '.value'
-curl -s http://localhost:8001/internal/read?key=orphan-key | jq '.value'
+curl -s "http://localhost:8002/internal/read?key=orphan-key" | jq '.value'
+curl -s "http://localhost:8001/internal/read?key=orphan-key" | jq '.value'
 ```
 
 **Expected:** node2 returns `"only-on-node2"`, node1 returns `{}` (not found).
@@ -656,7 +669,7 @@ curl -s -X POST http://localhost:8001/internal/sync-range \
 **Expected:** `{"applied": 1}`
 
 ```bash
-curl -s http://localhost:8001/internal/read?key=manual-sync | jq '.value'
+curl -s "http://localhost:8001/internal/read?key=manual-sync" | jq '.value'
 ```
 
 **Expected:** `"synced-directly"`
@@ -708,7 +721,7 @@ curl -s -X POST http://localhost:8004/internal/replicate \
 **Expected:** `{"ok": true}`
 
 ```bash
-curl -s http://localhost:8004/internal/read?key=direct-write | jq
+curl -s "http://localhost:8004/internal/read?key=direct-write" | jq
 ```
 
 **Expected:** Value, vector clock, and timestamp returned.
@@ -748,6 +761,7 @@ Open [http://localhost:3000](http://localhost:3000) in a browser.
 ### 12.1 Overview page (`/`)
 
 **What to check:**
+
 - All 5 node cards are displayed.
 - Each card shows `node_id`, `N / W / R`, `peers alive`, and `suspected` count.
 - All cards show `ok` in the top-right corner (green).
@@ -778,6 +792,7 @@ The card should return to `ok`.
 Navigate to [http://localhost:3000/ring](http://localhost:3000/ring).
 
 **What to check:**
+
 - SVG ring diagram renders with coloured dots for each node's virtual node positions.
 - Each colour corresponds to a physical node shown in the legend.
 - Dots are distributed around the full circle (360°).
@@ -792,6 +807,7 @@ Navigate to [http://localhost:3000/ring](http://localhost:3000/ring).
 Navigate to [http://localhost:3000/membership](http://localhost:3000/membership).
 
 **What to check:**
+
 - Table shows 5 rows, one per node.
 - `Status` column shows `ALIVE` in green for all nodes.
 - `Heartbeat` column increments every second.
@@ -819,6 +835,7 @@ After 3–5 s, `node4` returns to `ALIVE`.
 Navigate to [http://localhost:3000/hints](http://localhost:3000/hints).
 
 **What to check (healthy cluster):**
+
 - "Total pending hints: **0**" in green.
 - "No pending hints — all replicas are in sync." message.
 

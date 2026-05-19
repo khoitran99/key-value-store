@@ -26,7 +26,7 @@ class GossipService:
 
     async def bootstrap(self, seeds: list[str]) -> None:
         """Push self to seed nodes so they learn we exist."""
-        payload = {"members": self._membership.all_as_dicts()}
+        payload = {"sender_id": self._membership.self_id, "members": self._membership.all_as_dicts()}
         async with httpx.AsyncClient(timeout=2.0) as client:
             for seed in seeds:
                 try:
@@ -43,7 +43,7 @@ class GossipService:
                 self._membership.check_failures()
                 peers = self._membership.random_peers(_FAN_OUT)
                 if peers:
-                    payload = {"members": self._membership.all_as_dicts()}
+                    payload = {"sender_id": self._membership.self_id, "members": self._membership.all_as_dicts()}
                     async with httpx.AsyncClient(timeout=2.0) as client:
                         for peer in peers:
                             try:
